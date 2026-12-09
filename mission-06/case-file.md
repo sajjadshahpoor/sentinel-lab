@@ -92,12 +92,14 @@ The service-account password was weak because the **domain password policy** all
 
 **After (proof weak password refused).** Once the coach applies a change for the whole class, I try to reset `svc-app65` to a short weak password and keep the refusal:
 
-```
-‹proof: Set-ADAccountPassword/ADSI reset of svc-app65 to a short weak value -> refused
-         ("password does not meet the length/complexity/history requirements")›
-‹TODO(me): paste the refusal. If the weak password is ACCEPTED, the change is not in
-           place yet — set a long random password again and tell the coach.›
-```
+**Status (checked 2026-12-09, read-only against the DC):** the proposed change is **not yet applied**
+for the class — the domain still shows `minPwdLength = 7`, `pwdProperties = 1` and **no fine-grained
+password policy (PSO)**. So the "weak password refused" test cannot be demonstrated yet: the account
+would still accept a short password. This step is **pending the coach applying the change request**;
+once a Service-Accounts PSO (≥ 25 chars) is in place, the expected result is a refusal
+("the password does not meet the minimum length requirements"), which I will capture then. I did not
+reset `svc-app65` to a weak value to test it, because that would undo the Weakness-2 hardening the
+Mission 7 self-check depends on.
 
 ---
 
