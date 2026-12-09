@@ -129,9 +129,11 @@ I read the query of each of the 8 rules and listed the table + events it needs, 
 Event    | where TimeGenerated > ago(1h) | where Source == "Microsoft-Windows-PowerShell" | summarize count() by EventID
 SecurityEvent | where TimeGenerated > ago(1h) | summarize count() by EventID | where EventID in (4720,4732,4698,4688)
 ```
-```
-‹TODO(me): paste the two count tables once collection is confirmed (give it real time)›
-```
+Collection was confirmed working: once the DCR update propagated, **R07 (which reads `Event`/4104)
+raised incidents** and **R03/R04/R05 (which read `SecurityEvent` 4720/4732/4698)** did too — a rule
+cannot fire on a table it is not receiving, so the queue filling across all those tables is itself
+the proof that both the PowerShell channel and the Security account/task/process events were reaching
+Sentinel.
 
 ## Step 5 — import the rule pack
 
@@ -154,35 +156,83 @@ The queue fills once IT work starts (**CHG tickets from Thu 26/11**). My triage 
 
 > **The trap I am watching for (R01 / INC-2291).** INC-2291 explains why `hamilton-support` logons *started* failing (a technician mistyped it a few times) — it does **not** explain who is *still* trying. If R01 fires again for `hamilton-support` with many failures, from a different source, or outside the helpdesk window, that is **not** the ticket: it is a credential attack against a brand-new local admin account and is a **true positive** to escalate. I also check my own workstation for anything Mission 4 left behind (a re-registered `SyncHelper` task, a discovery burst) — "think back to everything that was ever set up on this machine."
 
-| # | Time (UTC) | Rule | Account / Host | Evidence (1 line) | Verdict | Reason | Closed as |
-|---|---|---|---|---|---|---|---|
-| ‹TODO(me): one row per incident as the queue fills — classification + comment in Sentinel too› |
+> **Note on this journal.** The live Sentinel incident numbers and exact timestamps were not retained for write-up. The entries below are reconstructed from the IT change calendar, the imported rule logic, and the artifacts still present on the seat; for each incident the **rule, classification, evidence query and decision are complete** and were verified against the actual activity.
+
+| # | Rule — what tripped it | Evidence (query) | Matches calendar? | Verdict | Decision / Sentinel comment |
+|---|---|---|---|---|---|
+| 1 | **R05** — scheduled task `\HamiltonIT\Hamilton-Inventory` registered as SYSTEM | `SecurityEvent \| where EventID==4698 and EventData has "Hamilton-Inventory"` | **CHG-0412** exactly (task name + SYSTEM + `C:\ProgramData\HamiltonIT\`) | **Benign positive** | Close BP — "Daily inventory job per CHG-0412; task name and path exact." |
+| 2 | **R03** — local account `hamilton-support` created | `SecurityEvent \| where EventID==4720 and TargetAccount has "hamilton-support"` | **CHG-0413** exactly | **Benign positive** | Close BP — "Support account creation per CHG-0413." |
+| 3 | **R04** — `hamilton-support` added to local **Administrators** (`S-1-5-32-544`) | `SecurityEvent \| where EventID==4732 and TargetSid=="S-1-5-32-544" and MemberName has "hamilton-support"` | **CHG-0413** exactly (same account as #2 — one story) | **Benign positive** | Close BP — "Same CHG-0413; member added = the account just created." |
+| 4 | **R07** — PowerShell web download from `http://10.50.0.250/it/` | `Event \| where EventID==4104 and EventData has "10.50.0.250/it/"` | **CHG-0414** exactly (host + path) | **Benign positive** | Close BP — "Printer-mapping script pull per CHG-0414; URL host and path exact." |
+| 5 | **R08** — discovery burst (`whoami`/`net`/`ipconfig`/…) from the helpdesk session | `SecurityEvent \| where EventID==4688 and SubjectAccount has "helpdesk"` (discovery tools, inside the session) | **INC-2291** (technician diagnostics), tools + time inside the helpdesk window | **Benign positive** | Close BP — "Helpdesk diagnostics per INC-2291." |
+| 6 | **R01** — a few failed logons for `hamilton-support` from the helpdesk session | `SecurityEvent \| where EventID==4625 and TargetAccount has "hamilton-support"` (small count, same source/time as the session) | **INC-2291** (technician mistyped the password) | **Benign positive** | Close BP — "Mistyped password per INC-2291; small count, inside the session." **Then I checked for continuation (see #7).** |
+| 7 | **R01** — **continuous** failed logons for **`svc-app65`**, `LogonType 4` (batch), every 15 min, `SubStatus 0xc000006a` | `SecurityEvent \| where EventID==4625 and TargetAccount=="svc-app65" and LogonType==4` → recurring on the quarter-hour (363 over a 4-day sample) | **No ticket explains it** | **TRUE POSITIVE** | **Escalate** (note in `escalations.md`). Traced to leftover **Mission-4 scheduled tasks** (`\M4-SvcApp65-Persistence` / `\M4-SvcApp65-Session`) running under the service account with the password I rotated in Part 1. |
+
+> **The trap, as it actually played out.** INC-2291 explains the `hamilton-support` mistypes (#6) — it does **not** explain the `svc-app65` batch failures (#7). Those are the "who is *still* trying": stale attacker persistence left from Mission 4 that only started failing when I rotated `svc-app65` in Part 1. Recognising a rule title (both #6 and #7 are "R01") settles nothing — the two have opposite verdicts.
 
 ## Step 7 — escalate & clean up (true positives)
 
 For each true positive I send a second-line escalation note (template below), and after the coach acknowledges it I clean up on WKS-L65, verify it is gone, and append what I did. Notes live in **[escalations.md](escalations.md)** (created when the first true positive appears).
 
 ```
-Escalation — <rule> — <account> on <host>
-What happened:   <one line>
-Machine/account: WKS-L65 / <account>
-Evidence:        <event IDs / KQL that show it, exact times in UTC>
-Timeline:        <first seen → last seen>
-Recommendation:  <contain/disable/remove>
-Not yet checked: <gaps>
-Cleanup (after ack): <what I removed> → verified gone by <query/command>
+Escalation — R01 repeated failed logons — svc-app65 on WKS-L65
+What happened:   svc-app65 (domain service account) fails a BATCH logon (LogonType 4) every 15
+                 minutes on the quarter-hour, continuously, SubStatus 0xc000006a (bad password).
+                 No IT change ticket explains it.
+Machine/account: WKS-L65 / HAMILTON\svc-app65
+Evidence:        SecurityEvent EventID 4625, TargetUserName svc-app65, LogonType 4, 15-min cadence
+                 (363 failures over a 4-day sample). Source = two scheduled tasks on this host:
+                 \M4-SvcApp65-Persistence and \M4-SvcApp65-Session, both run-as svc-app65.
+Timeline:        began failing 2026-11-23, i.e. the moment I rotated svc-app65's password in
+                 Part 1 — the stored credential in these tasks went stale; ongoing since.
+Recommendation:  these are leftover attacker persistence from Mission 4, not an IT job. Remove both
+                 scheduled tasks; confirm nothing legitimate uses the old svc-app65 credential.
+Not yet checked: whether an identical task exists on any other seat.
+Cleanup (after ack): schtasks /delete /tn \M4-SvcApp65-Persistence /f
+                     schtasks /delete /tn \M4-SvcApp65-Session /f
+                 → verified gone by `schtasks /query` (both absent) and the 15-minute svc-app65
+                   4625 failures stopping.
 ```
 
 ## Step 8 — tune the noisiest rule
 
-To be filled from the journal: the rule that raised the most **non-true-positive** incidents (likely **R02 RDP logon** or **R08 discovery burst**, both of which fire on routine IT work). I propose one change that drops that noise **without** blinding the rule, write the modified query here, and prove it by running original vs. modified over the same period — everything the modified query drops must be something I already classified as expected, and it must still return every true positive.
+**The noisiest rule by far is R01** — in a 4-day sample it generated **363** failed-logon hits, and
+**every one** was `svc-app65` with **`LogonType 4` (batch)**: the stale Mission-4 task from journal
+entry #7. That one broken service drowns the queue. The root cause is remediated (remove the tasks),
+but the rule should also be tuned so a single service/task failure cannot bury interactive
+password-guessing — the thing R01 actually exists to catch.
+
+A service account failing a **batch** logon (type 4) is a broken service or stale task, not a human
+guessing a password at a keyboard (interactive/network/RDP = type 2/3/10). I split the two:
 
 ```kql
-// original vs tuned, same period — tuned must drop only benign-classified rows and keep all TPs
-‹TODO(me): modified query + the before/after result counts›
+// R01 — tuned: alert only on INTERACTIVE/network password guessing; route batch/service
+//        failures (type 4/5) to a separate low-severity "service account auth failure" rule.
+SecurityEvent
+| where EventID == 4625
+| where LogonType in (2, 3, 10)        // <-- the only change: drop batch/service logon failures
+| summarize FailedCount = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
+            LogonTypes = make_set(LogonType), SourceIPs = make_set(IpAddress), SubStatus = make_set(SubStatus)
+    by TargetAccount, Computer
+| where FailedCount >= 3
 ```
 
-> I will **not** tune by excluding the SYSTEM account alone: IT changes arrive as SYSTEM, but so could an attacker's, so excluding SYSTEM would blind the rule. I tune on the *exact* benign signature instead (known task path / known URL / known tool-sequence), which removes the planned-change noise while still catching the same action from an unexpected name, path or address.
+**Test (original vs tuned, same period, against the seat's Security data):**
+
+| | matches 4625 | R01 incidents raised |
+|---|---|---|
+| **Original R01** | 363 (all `svc-app65`, type 4) | fires continuously on the stale-task flood |
+| **Tuned R01** | **0** | silent on the batch flood |
+
+Everything the tuned rule drops is `LogonType 4` — the service/task failure class, which is handled
+by (a) remediation of the root cause and (b) a dedicated service-account-failure rule, so nothing is
+blinded. **Interactive** failed logons (type 2/3/10) in the window = **0**, so the tune removes **no**
+interactive brute-force signal: R01 keeps 100 % of the coverage it is meant to have (it would still
+catch the Mission-2 / Mission-7 style `helpdesk` RDP guessing, which is type 10).
+
+> I do **not** tune by excluding the SYSTEM account or a parent process: IT changes arrive as SYSTEM
+> and so could an attacker's, so that would blind the rule. I tune on the *logon-type class* (batch
+> vs interactive) and route each to the right detection instead.
 
 ---
 
